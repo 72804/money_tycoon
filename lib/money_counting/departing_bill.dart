@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'bill_visual.dart';
 import 'counting_feel.dart';
+import 'denominations.dart';
 import 'swipeable_top_bill.dart';
 
 /// Exit variation seed — kept small so consecutive bills don't look identical.
@@ -44,7 +45,12 @@ class DepartingBillVariation {
   int get driftSign => horizontalDrift == 0 ? 0 : horizontalDrift.sign.toInt();
 }
 
-/// A bill that has already been counted and is flying off-screen.
+/// A bill (or small multi-bill fan) that has been counted and is flying off-screen.
+///
+/// For multi-bill swipes:
+/// - 1 bill → single banknote (unchanged)
+/// - 2 bills → two slightly offset layers
+/// - 3+ bills → up to three visible layers; `×N` when N > 3
 class DepartingBill extends StatefulWidget {
   const DepartingBill({
     super.key,
@@ -57,6 +63,8 @@ class DepartingBill extends StatefulWidget {
     required this.isFinalBill,
     required this.variation,
     required this.onCompleted,
+    this.billsProcessed = 1,
+    this.denominationId = DenominationId.one,
   });
 
   final double width;
@@ -68,6 +76,12 @@ class DepartingBill extends StatefulWidget {
   final bool isFinalBill;
   final DepartingBillVariation variation;
   final VoidCallback onCompleted;
+
+  /// Number of gameplay bills represented by this departing group.
+  final int billsProcessed;
+
+  /// Visual denomination for this departing group (start-of-swipe stack).
+  final DenominationId denominationId;
 
   @override
   State<DepartingBill> createState() => _DepartingBillState();
@@ -97,7 +111,6 @@ class _DepartingBillState extends State<DepartingBill>
     final vx = widget.velocity.dx.clamp(-900.0, 900.0);
     final upwardBoost = math.min(widget.velocity.dy, -700).abs() * 0.04;
 
-    // Predominantly upward with small horizontal variation.
     final end = Offset(
       start.dx + vx * 0.12 + v.horizontalDrift,
       start.dy - 480 - upwardBoost - (widget.isFinalBill ? 60 : 0),
@@ -106,7 +119,6 @@ class _DepartingBillState extends State<DepartingBill>
     _position = Tween<Offset>(begin: start, end: end).animate(
       CurvedAnimation(
         parent: _controller,
-        // Slight ease-in so success feels like a sudden snap away from finger.
         curve: Curves.easeInCubic,
       ),
     );
@@ -142,6 +154,10 @@ class _DepartingBillState extends State<DepartingBill>
 
   @override
   Widget build(BuildContext context) {
+    final count = widget.billsProcessed.clamp(1, 999);
+    final visibleLayers = count >= 3 ? 3 : count;
+    final showMultiplier = count > 3;
+
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, child) {
@@ -160,11 +176,51 @@ class _DepartingBillState extends State<DepartingBill>
           ),
         );
       },
-      child: BillVisual(
-        width: widget.width,
-        height: widget.height,
-        shadow: true,
-        elevation: 3.5 + widget.variation.shadowOffset.dy * 0.2,
+      child: SizedBox(
+        width: widget.width + 18,
+        height: widget.height + 18,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            for (var i = visibleLayers - 1; i >= 0; i--)
+              Positioned(
+                left: i * 5.0,
+                top: i * 3.5,
+                child: BillVisual(
+                  width: widget.width,
+                  height: widget.height,
+                  shadow: i == 0,
+                  elevation: (3.5 + widget.variation.shadowOffset.dy * 0.2) -
+                      i * 0.4,
+                  denominationId: widget.denominationId,
+                ),
+              ),
+            if (showMultiplier)
+              Positioned(
+                right: -4,
+                bottom: -2,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1A3D14).withValues(alpha: 0.88),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Text(
+                      '×$count',
+                      style: const TextStyle(
+                        color: Color(0xFFE8F5E0),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.3,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

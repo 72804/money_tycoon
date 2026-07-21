@@ -10,12 +10,16 @@ class FloatingMoneyFeedback extends StatefulWidget {
     required this.onCompleted,
     this.horizontalDrift = 0,
     this.label = '+\$1',
+    this.automatic = false,
   });
 
   final Offset origin;
   final VoidCallback onCompleted;
   final double horizontalDrift;
   final String label;
+
+  /// Quieter styling for aggregated Auto Counter feedback.
+  final bool automatic;
 
   @override
   State<FloatingMoneyFeedback> createState() => _FloatingMoneyFeedbackState();
@@ -80,14 +84,16 @@ class _FloatingMoneyFeedbackState extends State<FloatingMoneyFeedback>
       child: Text(
         widget.label,
         style: TextStyle(
-          color: const Color(0xFF1F7A3A),
-          fontSize: 20,
+          color: widget.automatic
+              ? const Color(0xFF2F6B28).withValues(alpha: 0.75)
+              : const Color(0xFF1F7A3A),
+          fontSize: widget.automatic ? 14 : 20,
           fontWeight: FontWeight.w800,
           letterSpacing: 0.4,
           shadows: [
             Shadow(
-              color: Colors.white.withValues(alpha: 0.9),
-              blurRadius: 6,
+              color: Colors.white.withValues(alpha: widget.automatic ? 0.7 : 0.9),
+              blurRadius: widget.automatic ? 4 : 6,
             ),
           ],
         ),

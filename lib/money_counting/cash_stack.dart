@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'bill_visual.dart';
 import 'counting_feel.dart';
+import 'denominations.dart';
 
 /// Physical cash pile: discrete top layers + a painted stack-body thickness.
 class CashStack extends StatelessWidget {
@@ -13,11 +14,16 @@ class CashStack extends StatelessWidget {
     required this.billWidth,
     required this.billHeight,
     required this.compression,
+    this.startingBills,
     this.impulse = 0,
+    this.denominationId = DenominationId.one,
   });
 
   /// Bills still left to count (including the interactive top bill).
   final int remainingBills;
+
+  /// Starting size of the current stack — used for visual progress (not 1:1 layers).
+  final int? startingBills;
 
   final double billWidth;
   final double billHeight;
@@ -28,15 +34,19 @@ class CashStack extends StatelessWidget {
   /// Extra visual pulse from streak milestones (0–1-ish).
   final double impulse;
 
+  final DenominationId denominationId;
+
   double get _scale => CountingFeel.stackScaleFor(billWidth);
 
   double get _maxBody => CountingFeel.maxStackBodyHeight * _scale;
   double get _minBody => CountingFeel.minStackBodyHeight * _scale;
   double get _layerGap => CountingFeel.topLayerGap * _scale;
 
+  int get _start =>
+      (startingBills ?? CountingFeel.initialBillCount).clamp(1, 1000000);
+
   double get _progress {
-    if (CountingFeel.initialBillCount <= 0) return 0;
-    return (remainingBills / CountingFeel.initialBillCount).clamp(0.0, 1.0);
+    return (remainingBills / _start).clamp(0.0, 1.0);
   }
 
   /// Stack-body height grows with remaining bills but never drops below min.
@@ -115,6 +125,7 @@ class CashStack extends StatelessWidget {
                       height: billHeight,
                       shadow: i == 0,
                       elevation: i * 0.3 * (1.0 - compression * 0.4),
+                      denominationId: denominationId,
                     ),
                   ),
                 ),

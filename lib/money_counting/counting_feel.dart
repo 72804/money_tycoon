@@ -7,10 +7,10 @@ class CountingFeel {
 
   // ── Stack ──────────────────────────────────────────────────────────────
 
-  /// Total bills in a fresh stack. Lower for quicker playtests.
-  static const int initialBillCount = 1000;
+  /// Bills per fresh gameplay stack (economy). Visual thickness uses normalized progress.
+  static const int initialBillCount = 100;
 
-  /// Dollar value of one bill. Keep at 1 for the prototype.
+  /// Dollar value of one bill for legacy feel labels (economy uses cents).
   static const int billValue = 1;
 
   /// Bill width as a fraction of available screen width (target ~78–84%).
@@ -204,6 +204,10 @@ class CountingFeel {
 
   /// Brief "Smooth!" banner after hitting the 25-streak milestone.
   static const Duration smoothBannerDuration = Duration(milliseconds: 900);
+
+  /// Stack-complete banner — short display while input already resumes.
+  static const Duration stackCompleteBannerDuration =
+      Duration(milliseconds: 480);
 
   /// Completion message linger before it just sits there (no auto-nav).
   static const Duration completionPulseDuration = Duration(milliseconds: 700);

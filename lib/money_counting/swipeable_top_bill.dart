@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'bill_visual.dart';
 import 'counting_feel.dart';
+import 'denominations.dart';
 
 /// Result of a completed (or cancelled) top-bill gesture.
 class TopBillSwipeResult {
@@ -31,6 +32,7 @@ class TopBillVisual extends StatelessWidget {
     required this.scale,
     this.peelProgress = 0,
     this.lifted = false,
+    this.denominationId = DenominationId.one,
   });
 
   final double width;
@@ -42,6 +44,7 @@ class TopBillVisual extends StatelessWidget {
   /// 0–1 drag progress used for subtle flex / perspective illusion.
   final double peelProgress;
   final bool lifted;
+  final DenominationId denominationId;
 
   @override
   Widget build(BuildContext context) {
@@ -71,6 +74,7 @@ class TopBillVisual extends StatelessWidget {
             height: height,
             shadow: true,
             elevation: elevation,
+            denominationId: denominationId,
           ),
         ),
       ),

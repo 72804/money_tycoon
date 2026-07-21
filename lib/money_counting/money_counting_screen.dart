@@ -1,17 +1,26 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'cash_stack.dart';
 import 'counting_feel.dart';
+import 'debug_balance_panel.dart';
+import 'denomination_selector.dart';
+import 'denominations.dart';
 import 'departing_bill.dart';
 import 'floating_money_feedback.dart';
+import 'incremental_upgrade_dock.dart';
+import 'incremental_upgrades.dart';
 import 'money_counting_audio.dart';
+import 'money_counting_progress.dart';
+import 'money_formatter.dart';
+import 'session_balance_metrics.dart';
 import 'swipeable_top_bill.dart';
 
-/// Focused prototype screen for the money-counting swipe mechanic.
+/// Money-counting vertical-slice screen: swipe stack + incremental upgrades.
 class MoneyCountingScreen extends StatefulWidget {
   const MoneyCountingScreen({super.key});
 
@@ -55,13 +64,23 @@ class _BufferedGesture {
 }
 
 class _MoneyCountingScreenState extends State<MoneyCountingScreen>
-    with TickerProviderStateMixin {
-  int _remaining = CountingFeel.initialBillCount;
-  int _counted = 0;
+    with TickerProviderStateMixin, WidgetsBindingObserver {
+  late final MoneyCountingProgress _progress;
+  bool _progressReady = false;
+
+  int _sessionSwipeCount = 0;
+  final SessionBalanceMetrics _sessionMetrics = SessionBalanceMetrics();
   int _streak = 0;
   int _topBillGeneration = 0;
   bool _inputReady = true;
-  bool _completed = false;
+  bool _cashPulseIsSpend = false;
+
+  int _autoAggEarningsCents = 0;
+  Timer? _autoFeedbackTimer;
+  int _autoFloatingCount = 0;
+  static const _maxAutoFloating = 2;
+  static const _autoFeedbackAggregate = Duration(milliseconds: 550);
+  int _unlockHostGeneration = 0;
 
   double _dragCompression = 0;
   double _impulse = 0;
@@ -108,6 +127,7 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
   int _floatingCount = 0;
 
   String? _bannerText;
+  Duration _bannerDuration = CountingFeel.smoothBannerDuration;
   int _bannerSeq = 0;
 
   final MoneyCountingAudioController _audio = MoneyCountingAudioController();
@@ -117,9 +137,13 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
   int _commitSequence = 0;
   int? _commitPointerId;
 
+  int get _remaining => _progress.currentStackRemainingBills;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _progress = MoneyCountingProgress();
     _compressController = AnimationController(
       vsync: this,
       duration: CountingFeel.stackSuccessReboundDuration,
@@ -156,46 +180,144 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
       vsync: this,
       duration: const Duration(milliseconds: 700),
     );
+    _progress.addListener(_onProgressChanged);
+    _progress.onAutomaticTransaction = _onAutomaticTransaction;
     unawaited(_audio.preload());
+    unawaited(_initProgress());
+  }
+
+  Future<void> _initProgress() async {
+    await _progress.load();
+    if (!mounted) return;
+    _sessionMetrics.reset();
+    setState(() => _progressReady = true);
+    _progress.setAppActive(true);
+    _progress.syncAutoScheduler();
+  }
+
+  void _onProgressChanged() {
+    if (!mounted || !_progressReady) return;
+    setState(() {});
+  }
+
+  void _onAutomaticTransaction(CountBillsResult result) {
+    if (!mounted || result.billsProcessed <= 0) return;
+
+    _sessionMetrics.ensureStarted();
+    _sessionMetrics.automaticBillsProcessed += result.billsProcessed;
+    _sessionMetrics.cashEarnedThisSessionCents += result.totalEarnedCents;
+    if (result.completedStacks > 0) {
+      _sessionMetrics.stacksCompletedThisSession += result.completedStacks;
+    }
+
+    // Quiet stack settle — no flick sound / swipe haptic.
+    _pulseStack(0.35);
+    _pulseCashEarned();
+
+    if (result.stackCompleted) {
+      _onStackCompleteFeedback(
+        result.completionBonusCents,
+        playHaptic: false,
+        completedDenominationId: result.startingDenominationId,
+      );
+    }
+
+    _autoAggEarningsCents += result.manualEarningsCents;
+    _autoFeedbackTimer?.cancel();
+    _autoFeedbackTimer = Timer(_autoFeedbackAggregate, () {
+      if (!mounted) return;
+      final amount = _autoAggEarningsCents;
+      _autoAggEarningsCents = 0;
+      if (amount > 0) _spawnAutoFloating(amount);
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _progress.setAppActive(true);
+      return;
+    }
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _progress.setAppActive(false);
+      unawaited(_progress.flushIfDirty());
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _streakTimer?.cancel();
     _acceptTimer?.cancel();
     _bufferTimer?.cancel();
+    _autoFeedbackTimer?.cancel();
+    _progress.onAutomaticTransaction = null;
+    _progress.removeListener(_onProgressChanged);
     _compressController.dispose();
     _counterPulseController.dispose();
     _stackPulseController.dispose();
     _returnController.dispose();
     _instructionFadeController.dispose();
     unawaited(_audio.dispose());
+    _progress.dispose();
     super.dispose();
   }
 
-  void _reset() {
+  Future<void> _confirmResetProgress() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reset Progress'),
+        content: const Text(
+          'Clear all cash, upgrade levels, and start over with a fresh '
+          '100-bill stack?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _resetProgress();
+  }
+
+  Future<void> _resetProgress() async {
     _streakTimer?.cancel();
     _acceptTimer?.cancel();
     _bufferTimer?.cancel();
+    _autoFeedbackTimer?.cancel();
+    _autoAggEarningsCents = 0;
     _returnController.stop();
     _clearGestureState();
+    await _progress.resetProgressForDebugging();
     _audio.playReset();
+    if (!mounted) return;
     setState(() {
-      _remaining = CountingFeel.initialBillCount;
-      _counted = 0;
+      _sessionSwipeCount = 0;
       _streak = 0;
       _topBillGeneration++;
       _inputReady = true;
-      _completed = false;
       _dragCompression = 0;
       _impulse = 0;
       _peelProgress = 0;
       _overlays.clear();
       _departingCount = 0;
       _floatingCount = 0;
+      _autoFloatingCount = 0;
       _bannerText = null;
       _buffer = null;
+      _unlockHostGeneration++;
     });
+    _sessionMetrics.reset();
     _instructionFadeController.value = 0;
   }
 
@@ -315,7 +437,7 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
   }
 
   void _onPointerDown(PointerDownEvent e) {
-    if (_completed || _remaining <= 0 || _resolving) return;
+    if (!_progressReady || _remaining <= 0 || _resolving) return;
     if (_activePointer != null) {
       // Secondary finger while a gesture is active — ignore (no double count).
       return;
@@ -367,7 +489,7 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
     }
 
     if (e.pointer != _activePointer || _resolving) return;
-    if (!_inputReady || _completed || _remaining <= 0) return;
+    if (!_inputReady || !_progressReady || _remaining <= 0) return;
 
     final dt = (e.timeStamp - _lastTime).inMicroseconds / 1e6;
     if (dt > 0) {
@@ -454,7 +576,7 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
       _resolving = false;
       _clearGestureState();
       if (mounted) setState(() {});
-      if (!_completed && _remaining > 0) _inputReady = true;
+      if (_remaining > 0) _inputReady = true;
     }
   }
 
@@ -515,12 +637,12 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
       if (!mounted) return;
       setState(() => _clearGestureState());
       _setCompression(0);
-      if (!_completed && _remaining > 0) _inputReady = true;
+      if (_remaining > 0) _inputReady = true;
     });
   }
 
   void _onSwipeSuccess(TopBillSwipeResult result) {
-    if (!_inputReady || _remaining <= 0 || _completed) {
+    if (!_progressReady || !_inputReady || _remaining <= 0) {
       _clearGestureState();
       return;
     }
@@ -528,7 +650,6 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
     // ── Commit frame: counters, sound, haptic, exit, feedback together ──
     _inputReady = false;
     _milestoneHapticThisCommit = false;
-    final wasLast = _remaining == 1;
     final origin = _topBillOriginLocal();
     final billW = _billWidth;
     final variation = DepartingBillVariation.random(
@@ -539,18 +660,32 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
 
     final seq = ++_commitSequence;
     final pointer = _commitPointerId;
-    debugPrint('[MONEY_INPUT] commit sequence=$seq pointer=$pointer');
+    if (kDebugMode) {
+      debugPrint('[MONEY_INPUT] commit sequence=$seq pointer=$pointer');
+    }
 
-    // Sound + light haptic exactly on commit (before milestone extras).
-    // Non-blocking — never wait for audio before accepting the next swipe.
+    // One gesture → one economy transaction (may process multiple bills).
+    final economy = _progress.countBills(_progress.billsPerSwipe);
+    final stackCompleted = economy.stackCompleted;
+    final billsProcessed = math.max(1, economy.billsProcessed);
+    final departingDenom = economy.startingDenominationId;
+
+    _sessionMetrics.ensureStarted();
+    _sessionMetrics.manualSwipesCommitted += 1;
+    _sessionMetrics.manualBillsProcessed += economy.billsProcessed;
+    _sessionMetrics.cashEarnedThisSessionCents += economy.totalEarnedCents;
+    if (economy.completedStacks > 0) {
+      _sessionMetrics.stacksCompletedThisSession += economy.completedStacks;
+    }
+
+    // Sound + light haptic exactly once per swipe (not per bill).
     _audio.playSuccessfulCount(commitSequence: seq);
     if (CountingFeel.hapticsEnabled) {
       HapticFeedback.selectionClick();
     }
 
     setState(() {
-      _remaining -= 1;
-      _counted += CountingFeel.billValue;
+      _sessionSwipeCount += 1;
       _topBillGeneration++;
       _dragCompression = math.max(_dragCompression, 0.85);
       _raw = Offset.zero;
@@ -565,17 +700,28 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
     });
 
     _setCompression(0, springBack: true, success: true);
-    _pulseCounterSoft();
-    _spawnDepartingBill(result, origin, wasLast, variation);
+    _pulseCashEarned();
+    _spawnDepartingBill(
+      result,
+      origin,
+      stackCompleted,
+      variation,
+      billsProcessed: billsProcessed,
+      denominationId: departingDenom,
+    );
     _spawnFloatingPlus(
       origin + Offset(billW * 0.42, 4) + Offset(result.offset.dx * 0.3, 0),
       variation.horizontalDrift,
+      label: MoneyFormatter.formatSignedCents(economy.manualEarningsCents),
     );
     _updateStreak();
     _updateInstructionFade();
 
-    if (wasLast) {
-      _onStackComplete();
+    if (stackCompleted) {
+      _onStackCompleteFeedback(
+        economy.completionBonusCents,
+        completedDenominationId: economy.startingDenominationId,
+      );
     } else {
       _scheduleNextAccept();
     }
@@ -584,7 +730,7 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
   void _scheduleNextAccept() {
     _acceptTimer?.cancel();
     _acceptTimer = Timer(CountingFeel.nextBillAcceptDelay, () {
-      if (!mounted || _completed) return;
+      if (!mounted) return;
       setState(() => _inputReady = true);
       _promoteBufferIfValid();
     });
@@ -594,8 +740,10 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
     TopBillSwipeResult result,
     Offset origin,
     bool isFinal,
-    DepartingBillVariation variation,
-  ) {
+    DepartingBillVariation variation, {
+    int billsProcessed = 1,
+    DenominationId denominationId = DenominationId.one,
+  }) {
     final id = ++_overlaySeq;
     final w = _billWidth;
     final h = _billHeight;
@@ -612,6 +760,8 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
         origin: origin,
         isFinalBill: isFinal,
         variation: variation,
+        billsProcessed: billsProcessed,
+        denominationId: denominationId,
         onCompleted: remove,
       );
     });
@@ -621,15 +771,26 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
     });
   }
 
-  void _spawnFloatingPlus(Offset origin, double drift) {
+  void _spawnFloatingPlus(
+    Offset origin,
+    double drift, {
+    required String label,
+    bool automatic = false,
+  }) {
     final id = ++_overlaySeq;
-    _floatingCount++;
+    if (automatic) {
+      _autoFloatingCount++;
+    } else {
+      _floatingCount++;
+    }
     late _MoneyCountingScreenEntry entry;
     entry = _MoneyCountingScreenEntry(id, (remove) {
       return FloatingMoneyFeedback(
         key: ValueKey('float-$id'),
         origin: origin,
         horizontalDrift: drift,
+        label: label,
+        automatic: automatic,
         onCompleted: remove,
       );
     });
@@ -637,6 +798,58 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
       _overlays.add(entry);
       _trimOverlays();
     });
+  }
+
+  void _spawnAutoFloating(int earningsCents) {
+    if (_autoFloatingCount >= _maxAutoFloating) return;
+    final origin = _topBillOriginLocal() +
+        Offset(_billWidth * 0.28, _billHeight * 0.15);
+    _spawnFloatingPlus(
+      origin,
+      (_rng.nextDouble() * 2 - 1) * 12,
+      label: MoneyFormatter.formatAutoEarningsLabel(earningsCents),
+      automatic: true,
+    );
+  }
+
+  UpgradePurchaseResult _purchaseUpgrade(UpgradeId id) {
+    final before = _progress.totalCashCents;
+    final result = switch (id) {
+      UpgradeId.billsPerSwipe => _progress.purchaseBillsPerSwipeUpgrade(),
+      UpgradeId.billEarnings => _progress.purchaseBillEarningsUpgrade(),
+      UpgradeId.stackBonus => _progress.purchaseStackBonusUpgrade(),
+      UpgradeId.autoCounter => _progress.purchaseAutoCounterUpgrade(),
+    };
+
+    if (!mounted) return result;
+
+    switch (result) {
+      case UpgradePurchaseResult.purchased:
+        final spent = before - _progress.totalCashCents;
+        if (spent > 0) {
+          _sessionMetrics.cashSpentThisSessionCents += spent;
+        }
+        _pulseCashSpent();
+        setState(() {});
+      case UpgradePurchaseResult.insufficientFunds:
+        final status = _progress.statusFor(id);
+        final need = math.max(
+          0,
+          (status.nextCostCents ?? 0) - _progress.totalCashCents,
+        );
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(
+              'Need ${MoneyFormatter.formatCents(need)} more',
+            ),
+            duration: const Duration(milliseconds: 1100),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      case UpgradePurchaseResult.maxLevel:
+        setState(() {});
+    }
+    return result;
   }
 
   void _trimOverlays() {
@@ -646,6 +859,21 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
     }
     _departingCount = math.min(_departingCount, _overlays.length);
     _floatingCount = math.min(_floatingCount, _overlays.length);
+  }
+
+  void _pulseCashEarned() {
+    _cashPulseIsSpend = false;
+    _pulseCounterSoft();
+  }
+
+  void _pulseCashSpent() {
+    _cashPulseIsSpend = true;
+    if (_counterPulseController.isAnimating &&
+        _counterPulseController.value < 0.55) {
+      _counterPulseController.forward(from: 0);
+      return;
+    }
+    _counterPulseController.forward(from: 0);
   }
 
   void _pulseCounterSoft() {
@@ -658,7 +886,7 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
   }
 
   void _updateInstructionFade() {
-    if (_counted >= CountingFeel.instructionFadeAfterCounts &&
+    if (_sessionSwipeCount >= CountingFeel.instructionFadeAfterCounts &&
         _instructionFadeController.value < 1) {
       _instructionFadeController.forward();
     }
@@ -702,39 +930,61 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
       ..forward(from: 0);
   }
 
-  void _showBanner(String text) {
+  void _showBanner(String text, {Duration? duration}) {
     setState(() {
       _bannerText = text;
+      _bannerDuration = duration ?? CountingFeel.smoothBannerDuration;
       _bannerSeq++;
     });
   }
 
-  void _onStackComplete() {
-    setState(() {
-      _completed = true;
-      _inputReady = false;
-      _bannerText = 'Stack counted!';
-      _bannerSeq++;
-    });
+  void _onStackCompleteFeedback(
+    int bonusCents, {
+    bool playHaptic = true,
+    DenominationId? completedDenominationId,
+  }) {
+    final bonusLabel = MoneyFormatter.formatCents(bonusCents);
+    final denom = Denominations.byId(
+      completedDenominationId ?? _progress.currentStackDenominationId,
+    );
+    _showBanner(
+      'Stack complete\n+$bonusLabel bonus\n${denom.displayLabel} stack counted',
+      duration: CountingFeel.stackCompleteBannerDuration,
+    );
     _pulseStack(1.4);
-    if (CountingFeel.hapticsEnabled) {
+    if (playHaptic && CountingFeel.hapticsEnabled) {
       HapticFeedback.mediumImpact();
     }
-  }
-
-  String _formatMoney(int n) {
-    final s = n.toString();
-    final buf = StringBuffer();
-    for (var i = 0; i < s.length; i++) {
-      final fromEnd = s.length - i;
-      buf.write(s[i]);
-      if (fromEnd > 1 && fromEnd % 3 == 1) buf.write(',');
-    }
-    return buf.toString();
+    // Next stack is already started by progress — resume input quickly.
+    _scheduleNextAccept();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!_progressReady) {
+      return const Scaffold(
+        body: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Color(0xFFE8F0E2),
+                Color(0xFFD2E0C8),
+                Color(0xFFC3D4B6),
+              ],
+            ),
+          ),
+          child: Center(
+            child: SizedBox(
+              width: 28,
+              height: 28,
+              child: CircularProgressIndicator(strokeWidth: 2.5),
+            ),
+          ),
+        ),
+      );
+    }
     return Scaffold(
       body: DecoratedBox(
         decoration: const BoxDecoration(
@@ -759,155 +1009,184 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
                     _billWidth = layout.billWidth;
                     _billHeight = layout.billHeight;
 
-                    return Listener(
-                      key: _gestureLayerKey,
-                      behavior: HitTestBehavior.opaque,
-                      onPointerDown: _onPointerDown,
-                      onPointerMove: _onPointerMove,
-                      onPointerUp: _onPointerUp,
-                      onPointerCancel: _onPointerCancel,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          Positioned(
-                            top: layout.stackTop,
-                            left: (constraints.maxWidth - layout.billWidth) / 2,
-                            child: SizedBox(
-                              key: _stackAreaKey,
-                              width: layout.billWidth,
-                              height: layout.stackHeight,
-                              child: Stack(
-                                alignment: Alignment.topCenter,
-                                clipBehavior: Clip.none,
-                                children: [
-                                  Positioned(
-                                    top: 8,
-                                    child: CashStack(
-                                      remainingBills: _remaining,
-                                      billWidth: layout.billWidth,
-                                      billHeight: layout.billHeight,
-                                      compression: _dragCompression,
-                                      impulse: _impulse,
+                    return Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Positioned.fill(
+                          child: Listener(
+                            key: _gestureLayerKey,
+                            behavior: HitTestBehavior.opaque,
+                            onPointerDown: _onPointerDown,
+                            onPointerMove: _onPointerMove,
+                            onPointerUp: _onPointerUp,
+                            onPointerCancel: _onPointerCancel,
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                Positioned(
+                                  top: layout.stackTop,
+                                  left: (constraints.maxWidth -
+                                          layout.billWidth) /
+                                      2,
+                                  child: SizedBox(
+                                    key: _stackAreaKey,
+                                    width: layout.billWidth,
+                                    height: layout.stackHeight,
+                                    child: Stack(
+                                      alignment: Alignment.topCenter,
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        Positioned(
+                                          top: 8,
+                                          child: CashStack(
+                                            remainingBills: _remaining,
+                                            startingBills: _progress
+                                                .currentStackStartingBills,
+                                            billWidth: layout.billWidth,
+                                            billHeight: layout.billHeight,
+                                            compression: _dragCompression,
+                                            impulse: _impulse,
+                                            denominationId: _progress
+                                                .currentStackDenominationId,
+                                          ),
+                                        ),
+                                        if (_remaining > 0)
+                                          Positioned(
+                                            top: 0,
+                                            child: SettlingTopBillHost(
+                                              settleKey: _topBillGeneration,
+                                              child: TopBillVisual(
+                                                key: ValueKey(
+                                                  'top-$_topBillGeneration-'
+                                                  '${_progress.currentStackDenominationId.name}',
+                                                ),
+                                                width: layout.billWidth,
+                                                height: layout.billHeight,
+                                                offset: _billOffset,
+                                                rotation: _billRotation,
+                                                scale: _billScale,
+                                                peelProgress: _peelProgress,
+                                                lifted: _lifted,
+                                                denominationId: _progress
+                                                    .currentStackDenominationId,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ),
-                                  if (_remaining > 0)
-                                    Positioned(
-                                      top: 0,
-                                      child: SettlingTopBillHost(
-                                        settleKey: _topBillGeneration,
-                                        child: TopBillVisual(
-                                          key: ValueKey(
-                                            'top-$_topBillGeneration',
-                                          ),
-                                          width: layout.billWidth,
-                                          height: layout.billHeight,
-                                          offset: _billOffset,
-                                          rotation: _billRotation,
-                                          scale: _billScale,
-                                          peelProgress: _peelProgress,
-                                          lifted: _lifted,
+                                ),
+
+                                if (_remaining > 0)
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 18,
+                                    child: AnimatedBuilder(
+                                      animation: _instructionFadeController,
+                                      builder: (context, child) {
+                                        final t =
+                                            _instructionFadeController.value;
+                                        final opacity = 0.55 +
+                                            (CountingFeel
+                                                        .instructionFadedOpacity -
+                                                    0.55) *
+                                                t;
+                                        return Opacity(
+                                          opacity: opacity.clamp(0.0, 1.0),
+                                          child: child,
+                                        );
+                                      },
+                                      child: const Text(
+                                        'Swipe up to count',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                          color: Color(0xFF1A3D14),
+                                          letterSpacing: 0.4,
                                         ),
                                       ),
                                     ),
-                                ],
-                              ),
-                            ),
-                          ),
+                                  ),
 
-                          if (!_completed && _remaining > 0)
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              bottom: 18,
-                              child: AnimatedBuilder(
-                                animation: _instructionFadeController,
-                                builder: (context, child) {
-                                  final t = _instructionFadeController.value;
-                                  final opacity = 0.55 +
-                                      (CountingFeel.instructionFadedOpacity -
-                                              0.55) *
-                                          t;
-                                  return Opacity(
-                                    opacity: opacity.clamp(0.0, 1.0),
-                                    child: child,
-                                  );
-                                },
-                                child: const Text(
-                                  'Swipe up to count',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                    color: Color(0xFF1A3D14),
-                                    letterSpacing: 0.4,
+                                if (_bannerText != null)
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    top: constraints.maxHeight * 0.08,
+                                    child: FeelBanner(
+                                      key: ValueKey('banner-$_bannerSeq'),
+                                      text: _bannerText!,
+                                      duration: _bannerDuration,
+                                      onCompleted: () {
+                                        if (mounted) {
+                                          setState(() => _bannerText = null);
+                                        }
+                                      },
+                                    ),
+                                  ),
+
+                                Positioned(
+                                  left: 12,
+                                  right: 12,
+                                  top: constraints.maxHeight * 0.18,
+                                  child: DenominationUnlockBannerHost(
+                                    key: ValueKey(
+                                      'unlock-host-$_unlockHostGeneration',
+                                    ),
+                                    progress: _progress,
+                                    onUnlockedSideEffect: (ids) {
+                                      for (final id in ids) {
+                                        _sessionMetrics.noteUnlock(id.name);
+                                      }
+                                    },
                                   ),
                                 ),
-                              ),
-                            ),
 
-                          if (_completed)
-                            Positioned(
-                              left: 24,
-                              right: 24,
-                              bottom: 28,
-                              child: Column(
-                                children: [
-                                  const Text(
-                                    'All 1,000 bills counted',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.w800,
-                                      color: Color(0xFF1A3D14),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    'Tap Reset to count again',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: const Color(0xFF1A3D14)
-                                          .withValues(alpha: 0.65),
-                                    ),
-                                  ),
-                                ],
-                              ),
+                                ..._overlays.map((entry) {
+                                  return entry.builder(() {
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _overlays.removeWhere(
+                                        (e) => e.id == entry.id,
+                                      );
+                                      _departingCount = math.min(
+                                        _departingCount,
+                                        _overlays.length,
+                                      );
+                                      _floatingCount = math.min(
+                                        _floatingCount,
+                                        _overlays.length,
+                                      );
+                                      _autoFloatingCount = math.min(
+                                        _autoFloatingCount,
+                                        _overlays.length,
+                                      );
+                                    });
+                                  });
+                                }),
+                              ],
                             ),
-
-                          if (_bannerText != null)
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              top: constraints.maxHeight * 0.08,
-                              child: FeelBanner(
-                                key: ValueKey('banner-$_bannerSeq'),
-                                text: _bannerText!,
-                                onCompleted: () {
-                                  if (mounted && !_completed) {
-                                    setState(() => _bannerText = null);
-                                  }
-                                },
-                              ),
+                          ),
+                        ),
+                        if (kDebugMode)
+                          Positioned(
+                            left: 8,
+                            bottom: 8,
+                            child: DebugBalancePanel(
+                              progress: _progress,
+                              metrics: _sessionMetrics,
                             ),
-
-                          ..._overlays.map((entry) {
-                            return entry.builder(() {
-                              if (!mounted) return;
-                              setState(() {
-                                _overlays.removeWhere((e) => e.id == entry.id);
-                                _departingCount =
-                                    math.min(_departingCount, _overlays.length);
-                                _floatingCount =
-                                    math.min(_floatingCount, _overlays.length);
-                              });
-                            });
-                          }),
-                        ],
-                      ),
+                          ),
+                      ],
                     );
                   },
                 ),
+              ),
+              IncrementalUpgradeDock(
+                progress: _progress,
+                onPurchase: _purchaseUpgrade,
               ),
             ],
           ),
@@ -917,6 +1196,13 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
   }
 
   Widget _buildHeader() {
+    final denom = Denominations.byId(_progress.currentStackDenominationId);
+    final stackValue =
+        MoneyFormatter.formatCents(_progress.stackBaseValueCents);
+    final bonus =
+        MoneyFormatter.formatCents(_progress.stackCompletionBonusCents);
+    final remainingLabel = _remaining.toString();
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
       child: Row(
@@ -930,17 +1216,19 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
                   builder: (context, child) {
                     final t = Curves.easeOut
                         .transform(_counterPulseController.value);
-                    // Peak then ease back — small pulse, no jitter restart.
-                    final s = 1.0 +
-                        math.sin(t * math.pi) *
-                            (CountingFeel.counterPulseScale - 1.0);
+                    final amplitude = _cashPulseIsSpend
+                        ? 0.035
+                        : (CountingFeel.counterPulseScale - 1.0);
+                    final s = _cashPulseIsSpend
+                        ? 1.0 - math.sin(t * math.pi) * amplitude
+                        : 1.0 + math.sin(t * math.pi) * amplitude;
                     return Transform.scale(scale: s, child: child);
                   },
                   child: Text(
-                    '\$${_formatMoney(_counted)} counted',
+                    MoneyFormatter.formatCentsForHud(_progress.totalCashCents),
                     textAlign: TextAlign.center,
                     style: const TextStyle(
-                      fontSize: 28,
+                      fontSize: 32,
                       fontWeight: FontWeight.w800,
                       color: Color(0xFF1A3D14),
                       letterSpacing: 0.3,
@@ -949,14 +1237,39 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '${_formatMoney(_remaining)} bills remaining',
+                  '$remainingLabel × ${denom.displayLabel} remaining',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
-                    color: const Color(0xFF1A3D14).withValues(alpha: 0.7),
+                    color: const Color(0xFF1A3D14).withValues(alpha: 0.75),
                   ),
                 ),
+                const SizedBox(height: 3),
+                Text(
+                  'Stack $stackValue · Bonus $bonus',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: const Color(0xFF1A3D14).withValues(alpha: 0.55),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DenominationSelectorBar(progress: _progress),
+                if (_progress.autoRateMilliBillsPerSecond > 0) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'AUTO · ${MoneyFormatter.formatAutoRateMilliBillsPerSec(_progress.autoRateMilliBillsPerSecond)}',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.3,
+                      color: const Color(0xFF2F6B28).withValues(alpha: 0.75),
+                    ),
+                  ),
+                ],
                 if (_streak >= 3) ...[
                   const SizedBox(height: 8),
                   Text(
@@ -971,17 +1284,22 @@ class _MoneyCountingScreenState extends State<MoneyCountingScreen>
               ],
             ),
           ),
-          TextButton(
-            onPressed: _reset,
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFF1A3D14),
-              minimumSize: const Size(64, 44),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              tapTargetSize: MaterialTapTargetSize.padded,
+          if (kDebugMode)
+            TextButton(
+              onPressed: _confirmResetProgress,
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFF1A3D14),
+                minimumSize: const Size(64, 44),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                tapTargetSize: MaterialTapTargetSize.padded,
+              ),
+              child: const Text(
+                'Reset\nProgress',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, height: 1.15),
+              ),
             ),
-            child: const Text('Reset'),
-          ),
         ],
       ),
     );
