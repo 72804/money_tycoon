@@ -26,7 +26,7 @@ void main() {
       expect(p.selectedDenominationId, DenominationId.one);
       expect(p.highestAcknowledgedDenominationId, DenominationId.one);
       expect(p.currentBillValueCents, 100);
-      expect(p.saveVersion, 5);
+      expect(p.saveVersion, 9);
       p.dispose();
     });
 
@@ -42,7 +42,7 @@ void main() {
 
     test('spending does not relock denominations', () async {
       final p = await loaded();
-      p.lifetimeCashEarnedCents = 100000;
+      p.branchLifetimeCashEarnedCents = 100000;
       expect(p.isDenominationUnlocked(DenominationId.five), isTrue);
       p.totalCashCents = 0;
       expect(p.isDenominationUnlocked(DenominationId.five), isTrue);
@@ -51,7 +51,7 @@ void main() {
 
     test('partial stack keeps current denom and sets next selected', () async {
       final p = await loaded();
-      p.lifetimeCashEarnedCents = 100000;
+      p.branchLifetimeCashEarnedCents = 100000;
       p.currentStackRemainingBills = 90;
       expect(p.isStackUntouched, isFalse);
       expect(p.selectDenomination(DenominationId.five), isTrue);
@@ -64,7 +64,7 @@ void main() {
 
     test('untouched stack switches immediately', () async {
       final p = await loaded();
-      p.lifetimeCashEarnedCents = 100000;
+      p.branchLifetimeCashEarnedCents = 100000;
       expect(p.isStackUntouched, isTrue);
       expect(p.selectDenomination(DenominationId.five), isTrue);
       expect(p.currentStackDenominationId, DenominationId.five);
@@ -78,7 +78,7 @@ void main() {
 
     test('stack completion applies selected denomination', () async {
       final p = await loaded();
-      p.lifetimeCashEarnedCents = 100000;
+      p.branchLifetimeCashEarnedCents = 100000;
       p.currentStackRemainingBills = 1;
       p.selectedDenominationId = DenominationId.five;
       final result = p.countBills(1);
@@ -91,7 +91,7 @@ void main() {
 
     test('boundary crossing mixes \$5 and \$10 earnings exactly', () async {
       final p = await loaded();
-      p.lifetimeCashEarnedCents = 1000000;
+      p.branchLifetimeCashEarnedCents = 1000000;
       p.currentStackDenominationId = DenominationId.five;
       p.selectedDenominationId = DenominationId.ten;
       p.currentStackRemainingBills = 2;
@@ -152,8 +152,11 @@ void main() {
       p.onDenominationsUnlocked = unlocked.add;
       await p.load();
 
-      expect(p.saveVersion, 5);
+      expect(p.saveVersion, 9);
       expect(p.firstAffordableUpgradeCueShown, isTrue);
+      expect(p.branchNumber, 1);
+      expect(p.reputationPoints, 0);
+      expect(p.allTimeCashEarnedCents, 150000);
       expect(p.totalCashCents, 50000);
       expect(p.autoCounterUpgradeLevel, 1);
       expect(p.billsPerSwipeUpgradeLevel, 1);
@@ -167,7 +170,7 @@ void main() {
 
     test('reset returns denomination state to \$1', () async {
       final p = await loaded();
-      p.lifetimeCashEarnedCents = 1000000;
+      p.branchLifetimeCashEarnedCents = 1000000;
       p.selectDenomination(DenominationId.ten);
       p.highestAcknowledgedDenominationId = DenominationId.ten;
       p.autoCounterUpgradeLevel = 2;
@@ -177,9 +180,9 @@ void main() {
       expect(p.currentStackDenominationId, DenominationId.one);
       expect(p.selectedDenominationId, DenominationId.one);
       expect(p.highestAcknowledgedDenominationId, DenominationId.one);
-      expect(p.lifetimeCashEarnedCents, 0);
+      expect(p.branchLifetimeCashEarnedCents, 0);
       expect(p.autoCounterUpgradeLevel, 0);
-      expect(p.saveVersion, 5);
+      expect(p.saveVersion, 9);
       p.dispose();
     });
   });

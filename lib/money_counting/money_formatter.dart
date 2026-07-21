@@ -2,6 +2,11 @@
 class MoneyFormatter {
   MoneyFormatter._();
 
+  /// Formats a plain integer count with thousands separators.
+  static String formatCount(int value) {
+    return _groupThousands(value.abs());
+  }
+
   /// Formats cents without trailing `.00`.
   ///
   /// Examples:
@@ -111,6 +116,27 @@ class MoneyFormatter {
     }
     final singular = whole == 1 && frac == 0;
     return singular ? '$rate bill/sec' : '$rate bills/sec';
+  }
+
+  /// Compact Overdrive remaining time, e.g. `8.4s`.
+  static String formatOverdriveRemainingMs(int remainingMs) {
+    final clamped = remainingMs < 0 ? 0 : remainingMs;
+    final whole = clamped ~/ 1000;
+    final tenths = (clamped % 1000) ~/ 100;
+    return '$whole.${tenths}s';
+  }
+
+  /// HUD auto line while Overdrive is active.
+  static String formatAutoHudWithOverdrive({
+    required int baseMilliBillsPerSec,
+    required int effectiveMilliBillsPerSec,
+    required bool overdriveActive,
+  }) {
+    if (baseMilliBillsPerSec <= 0) return 'AUTO · Off';
+    if (!overdriveActive) {
+      return 'AUTO · ${formatAutoRateMilliBillsPerSec(baseMilliBillsPerSec)}';
+    }
+    return 'AUTO · ${formatAutoRateMilliBillsPerSec(effectiveMilliBillsPerSec)} · OVERDRIVE';
   }
 
   /// Automatic earnings label, e.g. `AUTO +$4.50`.

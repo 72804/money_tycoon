@@ -3,9 +3,12 @@ import 'package:flutter/material.dart';
 
 import 'money_counting_progress.dart';
 import 'money_formatter.dart';
+import 'offline_earnings.dart';
 import 'session_balance_metrics.dart';
 
 /// Compact debug-only session balance panel (never shown in release).
+///
+/// Read-only prestige values only — production Branch Office executes prestige.
 class DebugBalancePanel extends StatefulWidget {
   const DebugBalancePanel({
     super.key,
@@ -31,28 +34,34 @@ class _DebugBalancePanelState extends State<DebugBalancePanel> {
       listenable: widget.progress,
       builder: (context, _) {
         final m = widget.metrics;
+        final p = widget.progress;
         m.ensureStarted();
+        final preview = p.prestigePreview;
+        final reputationBps = p.reputationEarningsMultiplierBasisPoints;
         final manualPerSwipe =
             SessionBalanceMetrics.manualEarningsPerSwipeCents(
-          billsPerSwipe: widget.progress.billsPerSwipe,
-          billValueCents: widget.progress.currentBillValueCents,
+          billsPerSwipe: p.billsPerSwipe,
+          billValueCents: p.currentBillValueCents,
           earningsMultiplierBasisPoints:
-              widget.progress.manualEarningsMultiplierBasisPoints,
+              p.manualEarningsMultiplierBasisPoints,
+          reputationMultiplierBasisPoints: reputationBps,
         );
         final autoPerSec = SessionBalanceMetrics.autoEarningsPerSecondCents(
-          rateMilliBillsPerSecond:
-              widget.progress.autoRateMilliBillsPerSecond,
-          billValueCents: widget.progress.currentBillValueCents,
+          rateMilliBillsPerSecond: p.effectiveAutoRateMilliBillsPerSecond,
+          billValueCents: p.currentBillValueCents,
           earningsMultiplierBasisPoints:
-              widget.progress.manualEarningsMultiplierBasisPoints,
+              p.manualEarningsMultiplierBasisPoints,
+          reputationMultiplierBasisPoints: reputationBps,
         );
+        final multiplierLabel =
+            MoneyFormatter.formatMultiplierBasisPoints(reputationBps);
 
         return Material(
           color: Colors.transparent,
           child: Align(
             alignment: Alignment.centerLeft,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 220),
+              constraints: const BoxConstraints(maxWidth: 240),
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: const Color(0xFF1A3D14).withValues(alpha: 0.88),
@@ -108,6 +117,22 @@ class _DebugBalancePanelState extends State<DebugBalancePanel> {
                             children: [
                               Text('Session ${m.formatDuration(m.elapsed)}'),
                               Text(
+                                'Session earned ${MoneyFormatter.formatCentsCompact(m.cashEarnedThisSessionCents)}',
+                              ),
+                              Text(
+                                'Branch ${p.branchNumber} earned '
+                                '${MoneyFormatter.formatCentsCompact(p.branchLifetimeCashEarnedCents)}',
+                              ),
+                              Text(
+                                'All-time ${MoneyFormatter.formatCentsCompact(p.allTimeCashEarnedCents)}',
+                              ),
+                              Text(
+                                'Rep ${p.reputationPoints} · $multiplierLabel',
+                              ),
+                              Text(
+                                'History ${p.branchHistory.length} entries',
+                              ),
+                              Text(
                                 'Swipes ${m.manualSwipesCommitted} · '
                                 'Manual bills ${m.manualBillsProcessed}',
                               ),
@@ -116,20 +141,61 @@ class _DebugBalancePanelState extends State<DebugBalancePanel> {
                                 'Stacks ${m.stacksCompletedThisSession}',
                               ),
                               Text(
-                                'Earned ${MoneyFormatter.formatCentsCompact(m.cashEarnedThisSessionCents)} · '
-                                'Spent ${MoneyFormatter.formatCentsCompact(m.cashSpentThisSessionCents)}',
-                              ),
-                              Text(
                                 'Manual/swipe ${MoneyFormatter.formatCents(manualPerSwipe)}',
                               ),
                               Text(
                                 'Auto/sec ${MoneyFormatter.formatCents(autoPerSec)}',
                               ),
                               Text(
-                                '\$5 unlock ${m.fiveUnlockedAt == null ? '—' : m.formatDuration(m.fiveUnlockedAt!)}',
+                                p.isOverdriveActive
+                                    ? 'Overdrive ACTIVE '
+                                        '${MoneyFormatter.formatOverdriveRemainingMs(p.overdriveRemainingActiveMs)}'
+                                    : 'Overdrive charge ${p.overdriveCharge}/1000',
                               ),
                               Text(
-                                '\$10 unlock ${m.tenUnlockedAt == null ? '—' : m.formatDuration(m.tenUnlockedAt!)}',
+                                'Overdrive activations ${m.overdriveActivationsThisSession}',
+                              ),
+                              Text(
+                                'Contracts ready ${p.readyContractCount} · '
+                                'claims ${m.contractClaimsThisSession}',
+                              ),
+                              Text(
+                                'Contract cash ${MoneyFormatter.formatCentsCompact(m.contractCashEarnedThisSessionCents)}',
+                              ),
+                              Text(
+                                'Offline returns ${m.offlineReturnsThisSession}',
+                              ),
+                              if (m.lastOfflineBills > 0)
+                                Text(
+                                  'Last offline ${m.lastOfflineBills} bills · '
+                                  '${MoneyFormatter.formatCentsCompact(m.lastOfflineEarningsCents)} · '
+                                  '${m.lastOfflineStacks} stacks',
+                                ),
+                              if (m.lastOfflineAwayDurationMs > 0)
+                                Text(
+                                  'Last away ${OfflineEarningsCalculator.formatAwayDuration(m.lastOfflineAwayDurationMs)}'
+                                  '${m.lastOfflineCreditedDurationMs != m.lastOfflineAwayDurationMs ? ' (credited ${OfflineEarningsCalculator.formatAwayDuration(m.lastOfflineCreditedDurationMs)})' : ''}',
+                                ),
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Prestige (read-only)',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                'Need ${MoneyFormatter.formatCentsCompact(preview.requiredBranchLifetimeCashEarnedCents)} '
+                                '+ \$100 unlocked',
+                              ),
+                              Text(
+                                preview.isEligible
+                                    ? 'Eligible · +${preview.reputationPointsToGain} Rep'
+                                    : 'Not eligible'
+                                        '${preview.missingCashCents > 0 ? ' · need ${MoneyFormatter.formatCentsCompact(preview.missingCashCents)} more' : ''}',
+                              ),
+                              const Text(
+                                'Use Branch chip → Branch Office to open.',
                               ),
                             ],
                           ),

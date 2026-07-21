@@ -19,7 +19,7 @@ class DenominationSelectorBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = Denominations.byId(progress.currentStackDenominationId);
     final selected = Denominations.byId(progress.selectedDenominationId);
-    final nextLocked = Denominations.nextLocked(progress.lifetimeCashEarnedCents);
+    final nextLocked = Denominations.nextLocked(progress.branchLifetimeCashEarnedCents);
     final nextStackDiffers =
         progress.selectedDenominationId != progress.currentStackDenominationId;
 
@@ -77,7 +77,7 @@ class DenominationSelectorBar extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         DenominationProgressIndicator(
-          lifetimeCashCents: progress.lifetimeCashEarnedCents,
+          branchEarningsCents: progress.branchLifetimeCashEarnedCents,
           nextLocked: nextLocked,
         ),
       ],
@@ -104,15 +104,15 @@ class DenominationSelectorBar extends StatelessWidget {
   }
 }
 
-/// Progress toward the next locked denomination (lifetime earnings).
+/// Progress toward the next locked denomination (current-branch earnings).
 class DenominationProgressIndicator extends StatelessWidget {
   const DenominationProgressIndicator({
     super.key,
-    required this.lifetimeCashCents,
+    required this.branchEarningsCents,
     required this.nextLocked,
   });
 
-  final int lifetimeCashCents;
+  final int branchEarningsCents;
   final DenominationDefinition? nextLocked;
 
   @override
@@ -130,18 +130,18 @@ class DenominationProgressIndicator extends StatelessWidget {
     }
 
     final req = nextLocked!.unlockLifetimeCashCents;
-    final progress = (lifetimeCashCents / req).clamp(0.0, 1.0);
-    final currentLabel = MoneyFormatter.formatCentsCompact(lifetimeCashCents);
+    final progress = (branchEarningsCents / req).clamp(0.0, 1.0);
+    final currentLabel = MoneyFormatter.formatCentsCompact(branchEarningsCents);
     final reqLabel = MoneyFormatter.formatCentsCompact(req);
 
     return Semantics(
       label:
           'Progress toward ${nextLocked!.displayLabel} bills: '
-          '$currentLabel of $reqLabel.',
+          '$currentLabel of $reqLabel this branch.',
       child: Column(
         children: [
           Text(
-            'Next ${nextLocked!.displayLabel} · $currentLabel / $reqLabel lifetime',
+            'Next ${nextLocked!.displayLabel} · $currentLabel / $reqLabel this branch',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 11,
@@ -255,9 +255,9 @@ class _DenominationOption extends StatelessWidget {
     String status;
     String semantic;
     if (!unlocked) {
-      status = 'Unlock at $req lifetime';
+      status = 'Unlock at $req this branch';
       semantic =
-          '${definition.displayLabel} bills locked. Unlock at $req lifetime earnings.';
+          '${definition.displayLabel} bills locked. Unlock at $req branch earnings.';
     } else if (isCurrent && isSelected) {
       status = 'Current stack';
       semantic =
@@ -386,10 +386,10 @@ class DenominationUnlockBannerHost extends StatefulWidget {
 
   @override
   State<DenominationUnlockBannerHost> createState() =>
-      _DenominationUnlockBannerHostState();
+      DenominationUnlockBannerHostState();
 }
 
-class _DenominationUnlockBannerHostState
+class DenominationUnlockBannerHostState
     extends State<DenominationUnlockBannerHost> {
   final List<DenominationId> _queue = [];
   DenominationId? _showing;
@@ -416,6 +416,14 @@ class _DenominationUnlockBannerHostState
   }
 
   void _onUnlocked(List<DenominationId> ids) {
+    enqueueUnlocked(ids, playHaptic: true);
+  }
+
+  /// Queues unlock banners (used after welcome-back summary dismissal).
+  void enqueueUnlocked(
+    List<DenominationId> ids, {
+    bool playHaptic = true,
+  }) {
     if (ids.isEmpty) return;
     widget.onUnlockedSideEffect?.call(ids);
     setState(() {
@@ -426,13 +434,13 @@ class _DenominationUnlockBannerHostState
             .compareTo(Denominations.byId(b).sortOrder),
       );
     });
-    _showNext();
+    _showNext(playHaptic: playHaptic);
   }
 
-  void _showNext() {
+  void _showNext({bool playHaptic = true}) {
     if (_showing != null || _queue.isEmpty) return;
     setState(() => _showing = _queue.removeAt(0));
-    if (CountingFeel.hapticsEnabled) {
+    if (playHaptic && CountingFeel.hapticsEnabled) {
       HapticFeedback.lightImpact();
     }
   }
@@ -440,7 +448,7 @@ class _DenominationUnlockBannerHostState
   void _onBannerDone() {
     setState(() => _showing = null);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _showNext();
+      if (mounted) _showNext(playHaptic: false);
     });
   }
 

@@ -61,7 +61,7 @@ void main() {
       expect(p.billsPerSwipeUpgradeLevel, 1);
       expect(p.billsPerSwipe, 2);
       expect(p.totalCashCents, 0);
-      expect(p.lifetimeCashEarnedCents, 0);
+      expect(p.branchLifetimeCashEarnedCents, 0);
     });
 
     test('rejects insufficient funds without changing state', () async {
@@ -162,9 +162,9 @@ void main() {
       expect(result.manualEarningsCents, 500); // 5 × $1
       expect(result.totalEarnedCents, 1500);
       expect(p.currentStackRemainingBills, 97);
-      expect(p.completedStacks, 1);
+      expect(p.branchCompletedStacks, 1);
       expect(p.totalCashCents, 1500);
-      expect(p.lifetimeCashEarnedCents, 1500);
+      expect(p.branchLifetimeCashEarnedCents, 1500);
     });
 
     test('manual multiplier does not affect completion bonus', () async {
@@ -200,14 +200,18 @@ void main() {
 
       expect(p.totalCashCents, 11000);
       expect(p.currentStackRemainingBills, 42);
-      expect(p.completedStacks, 1);
-      expect(p.lifetimeCashEarnedCents, 11000);
+      expect(p.branchCompletedStacks, 1);
+      expect(p.branchLifetimeCashEarnedCents, 11000);
+      expect(p.allTimeCashEarnedCents, 11000);
+      expect(p.allTimeStacksCompleted, 1);
+      expect(p.branchNumber, 1);
+      expect(p.reputationPoints, 0);
       expect(p.billsPerSwipeUpgradeLevel, 0);
       expect(p.billEarningsUpgradeLevel, 0);
       expect(p.stackBonusUpgradeLevel, 0);
       expect(p.autoCounterUpgradeLevel, 0);
       expect(p.stackCompletionBonusBasisPoints, 1000);
-      expect(p.saveVersion, 5);
+      expect(p.saveVersion, 9);
       expect(p.firstAffordableUpgradeCueShown, isTrue);
       expect(p.currentStackDenominationId, DenominationId.one);
     });
@@ -238,7 +242,7 @@ void main() {
       expect(p.billEarningsUpgradeLevel, 2);
       expect(p.stackBonusUpgradeLevel, 1);
       expect(p.autoCounterUpgradeLevel, 0);
-      expect(p.saveVersion, 5);
+      expect(p.saveVersion, 9);
       expect(p.firstAffordableUpgradeCueShown, isTrue);
       expect(p.currentStackDenominationId, DenominationId.one);
     });
@@ -266,16 +270,16 @@ void main() {
       final p = MoneyCountingProgress();
       await p.load();
 
-      expect(p.saveVersion, 5);
+      expect(p.saveVersion, 9);
       expect(p.firstAffordableUpgradeCueShown, isTrue);
       expect(p.totalCashCents, 5000);
-      expect(p.completedStacks, 1);
+      expect(p.branchCompletedStacks, 1);
       p.dispose();
     });
 
     test('fresh v5 save keeps first-affordable cue unset', () async {
       final p = await loadedProgress();
-      expect(p.saveVersion, 5);
+      expect(p.saveVersion, 9);
       expect(p.firstAffordableUpgradeCueShown, isFalse);
       p.markFirstAffordableUpgradeCueShown();
       expect(p.firstAffordableUpgradeCueShown, isTrue);
@@ -322,7 +326,7 @@ void main() {
       expect(result!.stackCompleted, isTrue);
       expect(result.completionBonusCents, 1000);
       expect(p.currentStackRemainingBills, 100);
-      expect(p.completedStacks, 1);
+      expect(p.branchCompletedStacks, 1);
       await Future<void>.delayed(const Duration(milliseconds: 50));
       p.dispose();
     });
@@ -357,8 +361,8 @@ void main() {
       p.billEarningsUpgradeLevel = 1;
       p.stackBonusUpgradeLevel = 3;
       p.autoCounterUpgradeLevel = 2;
-      p.completedStacks = 4;
-      p.lifetimeCashEarnedCents = 99999;
+      p.branchCompletedStacks = 4;
+      p.branchLifetimeCashEarnedCents = 99999;
       p.firstAffordableUpgradeCueShown = true;
       // Simulate leftover fractional progress.
       p.tickAutomatic(100);
@@ -372,11 +376,15 @@ void main() {
       expect(p.stackBonusUpgradeLevel, 0);
       expect(p.autoCounterUpgradeLevel, 0);
       expect(p.autoProgressUnits, 0);
-      expect(p.completedStacks, 0);
-      expect(p.lifetimeCashEarnedCents, 0);
-      expect(p.currentStackRemainingBills, 100);
+      expect(p.branchCompletedStacks, 0);
+      expect(p.branchLifetimeCashEarnedCents, 0);
+      expect(p.allTimeCashEarnedCents, 0);
+      expect(p.allTimeStacksCompleted, 0);
+      expect(p.branchNumber, 1);
+      expect(p.reputationPoints, 0);
+      expect(p.totalBranchesOpened, 0);
       expect(p.firstAffordableUpgradeCueShown, isFalse);
-      expect(p.saveVersion, 5);
+      expect(p.saveVersion, 9);
       expect(p.isAutoSchedulerRunning, isFalse);
       p.dispose();
     });
